@@ -2864,17 +2864,20 @@ static NTSTATUS key_asymmetric_decrypt( void *args )
     NTSTATUS status = STATUS_SUCCESS;
     int ret;
 
-    if (params->key->alg_id == ALG_ID_RSA && params->flags & BCRYPT_PAD_OAEP)
+    if (params->key->alg_id == ALG_ID_RSA && (params->flags & BCRYPT_PAD_OAEP))
     {
         BCRYPT_OAEP_PADDING_INFO *pad = params->padding;
         gnutls_digest_algorithm_t dig;
         gnutls_datum_t label;
 
+        /* For OAEP decryption Windows requires a padding info structure with a hash
+         * algorithm; label may be empty (pbLabel == NULL and cbLabel == 0). */
         if (!pad || !pad->pszAlgId)
         {
             WARN( "padding info not found\n" );
             return STATUS_INVALID_PARAMETER;
         }
+
         if ((dig = get_digest_from_id( pad->pszAlgId )) == GNUTLS_DIG_UNKNOWN)
         {
             FIXME( "hash algorithm %s not recognized\n", debugstr_w(pad->pszAlgId) );
@@ -2939,25 +2942,38 @@ static NTSTATUS key_asymmetric_encrypt( void *args )
         return !params->output ? STATUS_SUCCESS : STATUS_BUFFER_TOO_SMALL;
     }
 
-    if (params->key->alg_id == ALG_ID_RSA && params->flags & BCRYPT_PAD_OAEP)
+    if (params->key->alg_id == ALG_ID_RSA && (params->flags & BCRYPT_PAD_OAEP))
     {
         BCRYPT_OAEP_PADDING_INFO *pad = params->padding;
         gnutls_digest_algorithm_t dig;
         gnutls_datum_t label;
 
-        if (!pad || !pad->pszAlgId || !pad->pbLabel)
+        /* For OAEP encryption, padding info is optional. When it is not provided,
+         * behave like Windows and use SHA1 with an empty label. */
+        if (!pad)
         {
-            WARN( "padding info not found\n" );
-            return STATUS_INVALID_PARAMETER;
+            dig = GNUTLS_DIG_SHA1;
+            label.data = NULL;
+            label.size = 0;
         }
-        if ((dig = get_digest_from_id( pad->pszAlgId )) == GNUTLS_DIG_UNKNOWN)
+        else
         {
-            FIXME( "hash algorithm %s not recognized\n", debugstr_w(pad->pszAlgId) );
-            return STATUS_NOT_SUPPORTED;
+            if (!pad->pszAlgId)
+            {
+                WARN( "padding info not found\n" );
+                return STATUS_INVALID_PARAMETER;
+            }
+
+            if ((dig = get_digest_from_id( pad->pszAlgId )) == GNUTLS_DIG_UNKNOWN)
+            {
+                FIXME( "hash algorithm %s not recognized\n", debugstr_w(pad->pszAlgId) );
+                return STATUS_NOT_SUPPORTED;
+            }
+
+            label.data = pad->pbLabel;
+            label.size = pad->cbLabel;
         }
 
-        label.data = pad->pbLabel;
-        label.size = pad->cbLabel;
         if ((status = pubkey_set_rsa_oaep_params( key_data(params->key)->a.pubkey, dig, &label ))) return status;
     }
 
